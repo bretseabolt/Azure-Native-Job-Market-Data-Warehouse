@@ -1,0 +1,628 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+  "contentVersion": "1.0.0.0",
+  "metadata": {
+    "description": "Azure Data Factory pipeline for Job Market Data Warehouse ETL. Extracts from PostgreSQL source, loads into Synapse Analytics staging tables, then invokes stored procedures to merge into the star schema.",
+    "author": "Bret Seabolt",
+    "created": "2026-03-18"
+  },
+  "parameters": {
+    "factoryName": {
+      "type": "string",
+      "defaultValue": "adf-jobmarket-dev",
+      "metadata": { "description": "Name of the Azure Data Factory instance" }
+    },
+    "postgresServerName": {
+      "type": "string",
+      "metadata": { "description": "PostgreSQL server hostname" }
+    },
+    "postgresDatabase": {
+      "type": "string",
+      "defaultValue": "jobmarket",
+      "metadata": { "description": "PostgreSQL database name" }
+    },
+    "synapseServerName": {
+      "type": "string",
+      "metadata": { "description": "Synapse Analytics dedicated pool server name" }
+    },
+    "synapseDatabase": {
+      "type": "string",
+      "defaultValue": "jobmarket_dw",
+      "metadata": { "description": "Synapse dedicated pool database name" }
+    },
+    "keyVaultName": {
+      "type": "string",
+      "metadata": { "description": "Azure Key Vault for connection secrets" }
+    }
+  },
+  "resources": [
+    {
+      "type": "Microsoft.DataFactory/factories",
+      "apiVersion": "2018-06-01",
+      "name": "[parameters('factoryName')]",
+      "location": "[resourceGroup().location]",
+      "identity": {
+        "type": "SystemAssigned"
+      },
+      "properties": {}
+    },
+
+    {
+      "type": "Microsoft.DataFactory/factories/linkedServices",
+      "apiVersion": "2018-06-01",
+      "name": "[concat(parameters('factoryName'), '/LS_KeyVault')]",
+      "dependsOn": [
+        "[resourceId('Microsoft.DataFactory/factories', parameters('factoryName'))]"
+      ],
+      "properties": {
+        "type": "AzureKeyVault",
+        "typeProperties": {
+          "baseUrl": "[concat('https://', parameters('keyVaultName'), '.vault.azure.net/')]"
+        },
+        "description": "Connection to Azure Key Vault for managing secrets (DB passwords, API keys)"
+      }
+    },
+
+    {
+      "type": "Microsoft.DataFactory/factories/linkedServices",
+      "apiVersion": "2018-06-01",
+      "name": "[concat(parameters('factoryName'), '/LS_PostgreSQL_Source')]",
+      "dependsOn": [
+        "[resourceId('Microsoft.DataFactory/factories', parameters('factoryName'))]",
+        "[resourceId('Microsoft.DataFactory/factories/linkedServices', parameters('factoryName'), 'LS_KeyVault')]"
+      ],
+      "properties": {
+        "type": "AzurePostgreSql",
+        "typeProperties": {
+          "connectionString": {
+            "type": "AzureKeyVaultSecret",
+            "store": {
+              "referenceName": "LS_KeyVault",
+              "type": "LinkedServiceReference"
+            },
+            "secretName": "postgres-connection-string"
+          }
+        },
+        "description": "PostgreSQL source database (normalized OLTP schema)"
+      }
+    },
+
+    {
+      "type": "Microsoft.DataFactory/factories/linkedServices",
+      "apiVersion": "2018-06-01",
+      "name": "[concat(parameters('factoryName'), '/LS_Synapse_DW')]",
+      "dependsOn": [
+        "[resourceId('Microsoft.DataFactory/factories', parameters('factoryName'))]",
+        "[resourceId('Microsoft.DataFactory/factories/linkedServices', parameters('factoryName'), 'LS_KeyVault')]"
+      ],
+      "properties": {
+        "type": "AzureSqlDW",
+        "typeProperties": {
+          "connectionString": {
+            "type": "AzureKeyVaultSecret",
+            "store": {
+              "referenceName": "LS_KeyVault",
+              "type": "LinkedServiceReference"
+            },
+            "secretName": "synapse-connection-string"
+          }
+        },
+        "description": "Azure Synapse Analytics dedicated SQL pool (star schema target)"
+      }
+    },
+
+    {
+      "type": "Microsoft.DataFactory/factories/datasets",
+      "apiVersion": "2018-06-01",
+      "name": "[concat(parameters('factoryName'), '/DS_Postgres_Companies')]",
+      "dependsOn": [
+        "[resourceId('Microsoft.DataFactory/factories/linkedServices', parameters('factoryName'), 'LS_PostgreSQL_Source')]"
+      ],
+      "properties": {
+        "type": "AzurePostgreSqlTable",
+        "linkedServiceName": {
+          "referenceName": "LS_PostgreSQL_Source",
+          "type": "LinkedServiceReference"
+        },
+        "typeProperties": {
+          "schema": "job_market",
+          "table": "companies"
+        }
+      }
+    },
+    {
+      "type": "Microsoft.DataFactory/factories/datasets",
+      "apiVersion": "2018-06-01",
+      "name": "[concat(parameters('factoryName'), '/DS_Postgres_Locations')]",
+      "dependsOn": [
+        "[resourceId('Microsoft.DataFactory/factories/linkedServices', parameters('factoryName'), 'LS_PostgreSQL_Source')]"
+      ],
+      "properties": {
+        "type": "AzurePostgreSqlTable",
+        "linkedServiceName": {
+          "referenceName": "LS_PostgreSQL_Source",
+          "type": "LinkedServiceReference"
+        },
+        "typeProperties": {
+          "schema": "job_market",
+          "table": "locations"
+        }
+      }
+    },
+    {
+      "type": "Microsoft.DataFactory/factories/datasets",
+      "apiVersion": "2018-06-01",
+      "name": "[concat(parameters('factoryName'), '/DS_Postgres_Skills')]",
+      "dependsOn": [
+        "[resourceId('Microsoft.DataFactory/factories/linkedServices', parameters('factoryName'), 'LS_PostgreSQL_Source')]"
+      ],
+      "properties": {
+        "type": "AzurePostgreSqlTable",
+        "linkedServiceName": {
+          "referenceName": "LS_PostgreSQL_Source",
+          "type": "LinkedServiceReference"
+        },
+        "typeProperties": {
+          "schema": "job_market",
+          "table": "skills"
+        }
+      }
+    },
+    {
+      "type": "Microsoft.DataFactory/factories/datasets",
+      "apiVersion": "2018-06-01",
+      "name": "[concat(parameters('factoryName'), '/DS_Postgres_JobPostings')]",
+      "dependsOn": [
+        "[resourceId('Microsoft.DataFactory/factories/linkedServices', parameters('factoryName'), 'LS_PostgreSQL_Source')]"
+      ],
+      "properties": {
+        "type": "AzurePostgreSqlTable",
+        "linkedServiceName": {
+          "referenceName": "LS_PostgreSQL_Source",
+          "type": "LinkedServiceReference"
+        },
+        "typeProperties": {
+          "schema": "job_market",
+          "table": "job_postings"
+        }
+      }
+    },
+    {
+      "type": "Microsoft.DataFactory/factories/datasets",
+      "apiVersion": "2018-06-01",
+      "name": "[concat(parameters('factoryName'), '/DS_Postgres_PostingSkills')]",
+      "dependsOn": [
+        "[resourceId('Microsoft.DataFactory/factories/linkedServices', parameters('factoryName'), 'LS_PostgreSQL_Source')]"
+      ],
+      "properties": {
+        "type": "AzurePostgreSqlTable",
+        "linkedServiceName": {
+          "referenceName": "LS_PostgreSQL_Source",
+          "type": "LinkedServiceReference"
+        },
+        "typeProperties": {
+          "schema": "job_market",
+          "table": "posting_skills"
+        }
+      }
+    },
+
+    {
+      "type": "Microsoft.DataFactory/factories/datasets",
+      "apiVersion": "2018-06-01",
+      "name": "[concat(parameters('factoryName'), '/DS_Synapse_StgCompanies')]",
+      "dependsOn": [
+        "[resourceId('Microsoft.DataFactory/factories/linkedServices', parameters('factoryName'), 'LS_Synapse_DW')]"
+      ],
+      "properties": {
+        "type": "AzureSqlDWTable",
+        "linkedServiceName": {
+          "referenceName": "LS_Synapse_DW",
+          "type": "LinkedServiceReference"
+        },
+        "typeProperties": {
+          "schema": "dbo",
+          "table": "stg_companies"
+        }
+      }
+    },
+    {
+      "type": "Microsoft.DataFactory/factories/datasets",
+      "apiVersion": "2018-06-01",
+      "name": "[concat(parameters('factoryName'), '/DS_Synapse_StgLocations')]",
+      "dependsOn": [
+        "[resourceId('Microsoft.DataFactory/factories/linkedServices', parameters('factoryName'), 'LS_Synapse_DW')]"
+      ],
+      "properties": {
+        "type": "AzureSqlDWTable",
+        "linkedServiceName": {
+          "referenceName": "LS_Synapse_DW",
+          "type": "LinkedServiceReference"
+        },
+        "typeProperties": {
+          "schema": "dbo",
+          "table": "stg_locations"
+        }
+      }
+    },
+    {
+      "type": "Microsoft.DataFactory/factories/datasets",
+      "apiVersion": "2018-06-01",
+      "name": "[concat(parameters('factoryName'), '/DS_Synapse_StgSkills')]",
+      "dependsOn": [
+        "[resourceId('Microsoft.DataFactory/factories/linkedServices', parameters('factoryName'), 'LS_Synapse_DW')]"
+      ],
+      "properties": {
+        "type": "AzureSqlDWTable",
+        "linkedServiceName": {
+          "referenceName": "LS_Synapse_DW",
+          "type": "LinkedServiceReference"
+        },
+        "typeProperties": {
+          "schema": "dbo",
+          "table": "stg_skills"
+        }
+      }
+    },
+    {
+      "type": "Microsoft.DataFactory/factories/datasets",
+      "apiVersion": "2018-06-01",
+      "name": "[concat(parameters('factoryName'), '/DS_Synapse_StgJobPostings')]",
+      "dependsOn": [
+        "[resourceId('Microsoft.DataFactory/factories/linkedServices', parameters('factoryName'), 'LS_Synapse_DW')]"
+      ],
+      "properties": {
+        "type": "AzureSqlDWTable",
+        "linkedServiceName": {
+          "referenceName": "LS_Synapse_DW",
+          "type": "LinkedServiceReference"
+        },
+        "typeProperties": {
+          "schema": "dbo",
+          "table": "stg_job_postings"
+        }
+      }
+    },
+    {
+      "type": "Microsoft.DataFactory/factories/datasets",
+      "apiVersion": "2018-06-01",
+      "name": "[concat(parameters('factoryName'), '/DS_Synapse_StgPostingSkills')]",
+      "dependsOn": [
+        "[resourceId('Microsoft.DataFactory/factories/linkedServices', parameters('factoryName'), 'LS_Synapse_DW')]"
+      ],
+      "properties": {
+        "type": "AzureSqlDWTable",
+        "linkedServiceName": {
+          "referenceName": "LS_Synapse_DW",
+          "type": "LinkedServiceReference"
+        },
+        "typeProperties": {
+          "schema": "dbo",
+          "table": "stg_posting_skills"
+        }
+      }
+    },
+
+    {
+      "type": "Microsoft.DataFactory/factories/pipelines",
+      "apiVersion": "2018-06-01",
+      "name": "[concat(parameters('factoryName'), '/PL_IngestJobData')]",
+      "dependsOn": [
+        "[resourceId('Microsoft.DataFactory/factories/datasets', parameters('factoryName'), 'DS_Postgres_Companies')]",
+        "[resourceId('Microsoft.DataFactory/factories/datasets', parameters('factoryName'), 'DS_Postgres_Locations')]",
+        "[resourceId('Microsoft.DataFactory/factories/datasets', parameters('factoryName'), 'DS_Postgres_Skills')]",
+        "[resourceId('Microsoft.DataFactory/factories/datasets', parameters('factoryName'), 'DS_Postgres_JobPostings')]",
+        "[resourceId('Microsoft.DataFactory/factories/datasets', parameters('factoryName'), 'DS_Postgres_PostingSkills')]",
+        "[resourceId('Microsoft.DataFactory/factories/datasets', parameters('factoryName'), 'DS_Synapse_StgCompanies')]",
+        "[resourceId('Microsoft.DataFactory/factories/datasets', parameters('factoryName'), 'DS_Synapse_StgLocations')]",
+        "[resourceId('Microsoft.DataFactory/factories/datasets', parameters('factoryName'), 'DS_Synapse_StgSkills')]",
+        "[resourceId('Microsoft.DataFactory/factories/datasets', parameters('factoryName'), 'DS_Synapse_StgJobPostings')]",
+        "[resourceId('Microsoft.DataFactory/factories/datasets', parameters('factoryName'), 'DS_Synapse_StgPostingSkills')]"
+      ],
+      "properties": {
+        "description": "End-to-end ETL: PostgreSQL -> Synapse staging -> Star schema merge. Runs daily via tumbling window trigger.",
+        "activities": [
+          {
+            "name": "TruncateStaging",
+            "type": "SqlServerStoredProcedure",
+            "dependsOn": [],
+            "policy": {
+              "timeout": "0.00:05:00",
+              "retry": 0
+            },
+            "typeProperties": {
+              "storedProcedureName": "dbo.usp_TruncateStaging"
+            },
+            "linkedServiceName": {
+              "referenceName": "LS_Synapse_DW",
+              "type": "LinkedServiceReference"
+            }
+          },
+
+          {
+            "name": "Copy_Companies",
+            "type": "Copy",
+            "dependsOn": [
+              { "activity": "TruncateStaging", "dependencyConditions": ["Succeeded"] }
+            ],
+            "policy": {
+              "timeout": "0.01:00:00",
+              "retry": 2,
+              "retryIntervalInSeconds": 30
+            },
+            "typeProperties": {
+              "source": {
+                "type": "AzurePostgreSqlSource",
+                "query": "SELECT c.company_id, c.company_name, c.size_category, c.industry_id, i.industry_name FROM job_market.companies c LEFT JOIN job_market.industries i ON c.industry_id = i.industry_id"
+              },
+              "sink": {
+                "type": "SqlDWSink",
+                "allowPolyBase": true,
+                "polyBaseSettings": {
+                  "rejectType": "value",
+                  "rejectValue": 0
+                },
+                "preCopyScript": "",
+                "writeBehavior": "Insert",
+                "tableOption": "none"
+              },
+              "enableStaging": false
+            },
+            "inputs": [
+              { "referenceName": "DS_Postgres_Companies", "type": "DatasetReference" }
+            ],
+            "outputs": [
+              { "referenceName": "DS_Synapse_StgCompanies", "type": "DatasetReference" }
+            ]
+          },
+
+          {
+            "name": "Copy_Locations",
+            "type": "Copy",
+            "dependsOn": [
+              { "activity": "TruncateStaging", "dependencyConditions": ["Succeeded"] }
+            ],
+            "policy": {
+              "timeout": "0.01:00:00",
+              "retry": 2,
+              "retryIntervalInSeconds": 30
+            },
+            "typeProperties": {
+              "source": {
+                "type": "AzurePostgreSqlSource",
+                "query": "SELECT location_id, city, state_province, country, metro_area, region FROM job_market.locations"
+              },
+              "sink": {
+                "type": "SqlDWSink",
+                "allowPolyBase": true,
+                "polyBaseSettings": { "rejectType": "value", "rejectValue": 0 },
+                "writeBehavior": "Insert",
+                "tableOption": "none"
+              },
+              "enableStaging": false
+            },
+            "inputs": [
+              { "referenceName": "DS_Postgres_Locations", "type": "DatasetReference" }
+            ],
+            "outputs": [
+              { "referenceName": "DS_Synapse_StgLocations", "type": "DatasetReference" }
+            ]
+          },
+
+          {
+            "name": "Copy_Skills",
+            "type": "Copy",
+            "dependsOn": [
+              { "activity": "TruncateStaging", "dependencyConditions": ["Succeeded"] }
+            ],
+            "policy": {
+              "timeout": "0.01:00:00",
+              "retry": 2,
+              "retryIntervalInSeconds": 30
+            },
+            "typeProperties": {
+              "source": {
+                "type": "AzurePostgreSqlSource",
+                "query": "SELECT s.skill_id, s.skill_name, sc.category_name FROM job_market.skills s LEFT JOIN job_market.skill_categories sc ON s.category_id = sc.category_id"
+              },
+              "sink": {
+                "type": "SqlDWSink",
+                "allowPolyBase": true,
+                "polyBaseSettings": { "rejectType": "value", "rejectValue": 0 },
+                "writeBehavior": "Insert",
+                "tableOption": "none"
+              },
+              "enableStaging": false
+            },
+            "inputs": [
+              { "referenceName": "DS_Postgres_Skills", "type": "DatasetReference" }
+            ],
+            "outputs": [
+              { "referenceName": "DS_Synapse_StgSkills", "type": "DatasetReference" }
+            ]
+          },
+
+          {
+            "name": "Copy_JobPostings",
+            "type": "Copy",
+            "dependsOn": [
+              { "activity": "TruncateStaging", "dependencyConditions": ["Succeeded"] }
+            ],
+            "policy": {
+              "timeout": "0.01:00:00",
+              "retry": 2,
+              "retryIntervalInSeconds": 30
+            },
+            "typeProperties": {
+              "source": {
+                "type": "AzurePostgreSqlSource",
+                "query": "SELECT posting_id, external_id, title, company_id, location_id, seniority_id, salary_min, salary_max, is_remote, posted_date FROM job_market.job_postings"
+              },
+              "sink": {
+                "type": "SqlDWSink",
+                "allowPolyBase": true,
+                "polyBaseSettings": { "rejectType": "value", "rejectValue": 0 },
+                "writeBehavior": "Insert",
+                "tableOption": "none"
+              },
+              "enableStaging": false
+            },
+            "inputs": [
+              { "referenceName": "DS_Postgres_JobPostings", "type": "DatasetReference" }
+            ],
+            "outputs": [
+              { "referenceName": "DS_Synapse_StgJobPostings", "type": "DatasetReference" }
+            ]
+          },
+
+          {
+            "name": "Copy_PostingSkills",
+            "type": "Copy",
+            "dependsOn": [
+              { "activity": "TruncateStaging", "dependencyConditions": ["Succeeded"] }
+            ],
+            "policy": {
+              "timeout": "0.01:00:00",
+              "retry": 2,
+              "retryIntervalInSeconds": 30
+            },
+            "typeProperties": {
+              "source": {
+                "type": "AzurePostgreSqlSource",
+                "query": "SELECT posting_id, skill_id, is_required FROM job_market.posting_skills"
+              },
+              "sink": {
+                "type": "SqlDWSink",
+                "allowPolyBase": true,
+                "polyBaseSettings": { "rejectType": "value", "rejectValue": 0 },
+                "writeBehavior": "Insert",
+                "tableOption": "none"
+              },
+              "enableStaging": false
+            },
+            "inputs": [
+              { "referenceName": "DS_Postgres_PostingSkills", "type": "DatasetReference" }
+            ],
+            "outputs": [
+              { "referenceName": "DS_Synapse_StgPostingSkills", "type": "DatasetReference" }
+            ]
+          },
+
+          {
+            "name": "MergeDimensions",
+            "description": "Run stored procedures to merge staging data into dimension tables",
+            "type": "SqlServerStoredProcedure",
+            "dependsOn": [
+              { "activity": "Copy_Companies", "dependencyConditions": ["Succeeded"] },
+              { "activity": "Copy_Locations", "dependencyConditions": ["Succeeded"] },
+              { "activity": "Copy_Skills", "dependencyConditions": ["Succeeded"] }
+            ],
+            "policy": {
+              "timeout": "0.00:30:00",
+              "retry": 1,
+              "retryIntervalInSeconds": 60
+            },
+            "typeProperties": {
+              "storedProcedureName": "dbo.usp_Load_DimCompany"
+            },
+            "linkedServiceName": {
+              "referenceName": "LS_Synapse_DW",
+              "type": "LinkedServiceReference"
+            }
+          },
+
+          {
+            "name": "MergeDimLocations",
+            "type": "SqlServerStoredProcedure",
+            "dependsOn": [
+              { "activity": "MergeDimensions", "dependencyConditions": ["Succeeded"] }
+            ],
+            "typeProperties": {
+              "storedProcedureName": "dbo.usp_Load_DimLocation"
+            },
+            "linkedServiceName": {
+              "referenceName": "LS_Synapse_DW",
+              "type": "LinkedServiceReference"
+            }
+          },
+
+          {
+            "name": "MergeDimSkills",
+            "type": "SqlServerStoredProcedure",
+            "dependsOn": [
+              { "activity": "MergeDimLocations", "dependencyConditions": ["Succeeded"] }
+            ],
+            "typeProperties": {
+              "storedProcedureName": "dbo.usp_Load_DimSkill"
+            },
+            "linkedServiceName": {
+              "referenceName": "LS_Synapse_DW",
+              "type": "LinkedServiceReference"
+            }
+          },
+
+          {
+            "name": "LoadFactTable",
+            "description": "Merge staging job postings and skills into the fact table with surrogate key lookups",
+            "type": "SqlServerStoredProcedure",
+            "dependsOn": [
+              { "activity": "MergeDimSkills", "dependencyConditions": ["Succeeded"] },
+              { "activity": "Copy_JobPostings", "dependencyConditions": ["Succeeded"] },
+              { "activity": "Copy_PostingSkills", "dependencyConditions": ["Succeeded"] }
+            ],
+            "policy": {
+              "timeout": "0.01:00:00",
+              "retry": 1,
+              "retryIntervalInSeconds": 60
+            },
+            "typeProperties": {
+              "storedProcedureName": "dbo.usp_Load_FactJobPostings"
+            },
+            "linkedServiceName": {
+              "referenceName": "LS_Synapse_DW",
+              "type": "LinkedServiceReference"
+            }
+          }
+        ],
+        "annotations": [
+          "ETL",
+          "JobMarket",
+          "Daily"
+        ],
+        "folder": {
+          "name": "JobMarketDW"
+        }
+      }
+    },
+
+    {
+      "type": "Microsoft.DataFactory/factories/triggers",
+      "apiVersion": "2018-06-01",
+      "name": "[concat(parameters('factoryName'), '/TR_Daily_Ingest')]",
+      "dependsOn": [
+        "[resourceId('Microsoft.DataFactory/factories/pipelines', parameters('factoryName'), 'PL_IngestJobData')]"
+      ],
+      "properties": {
+        "type": "TumblingWindowTrigger",
+        "typeProperties": {
+          "frequency": "Hour",
+          "interval": 24,
+          "startTime": "2026-03-18T06:00:00Z",
+          "delay": "00:00:00",
+          "maxConcurrency": 1,
+          "retryPolicy": {
+            "count": 2,
+            "intervalInSeconds": 300
+          }
+        },
+        "pipeline": {
+          "pipelineReference": {
+            "referenceName": "PL_IngestJobData",
+            "type": "PipelineReference"
+          }
+        },
+        "description": "Daily trigger at 6:00 AM UTC — runs the full ETL pipeline"
+      }
+    }
+  ]
+}
